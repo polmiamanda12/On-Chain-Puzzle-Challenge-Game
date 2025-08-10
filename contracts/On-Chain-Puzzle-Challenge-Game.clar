@@ -7,6 +7,9 @@
 (define-constant ERR_INSUFFICIENT_FUNDS (err u6))
 (define-constant ERR_NO_REWARDS (err u7))
 
+(define-constant SPEED_BONUS_MULTIPLIER u2)
+(define-constant ERR_PUZZLE_NOT_STARTED (err u8))
+
 (define-data-var total-stages uint u5)
 (define-data-var entry-fee uint u1000000)
 (define-data-var reward-pool uint u0)
@@ -205,5 +208,101 @@
       (try! (as-contract (stx-transfer? balance tx-sender CONTRACT_OWNER)))
       (ok balance)
     )
+  )
+)
+
+(define-map puzzle-time-thresholds
+  uint
+  {
+    fast-time: uint,
+    medium-time: uint,
+    bonus-percentage: uint
+  }
+)
+
+(define-map player-puzzle-start-times
+  {player: principal, stage: uint}
+  {started-at: uint}
+)
+
+(define-private (get-speed-bonus (stage uint) (completion-time uint))
+  (let (
+    (thresholds (map-get? puzzle-time-thresholds stage))
+  )
+    (match thresholds
+      threshold-data (let (
+        (fast-time (get fast-time threshold-data))
+        (medium-time (get medium-time threshold-data))
+        (bonus-pct (get bonus-percentage threshold-data))
+      )
+        (if (<= completion-time fast-time)
+          (* bonus-pct u3)
+          (if (<= completion-time medium-time)
+            (* bonus-pct u2)
+            bonus-pct
+          )
+        )
+      )
+      u0
+    )
+  )
+)
+
+(define-public (start-puzzle-timer (stage uint))
+  (let (
+    (player tx-sender)
+  )
+    (asserts! (can-access-stage player stage) ERR_STAGE_LOCKED)
+    (asserts! (not (has-solved-stage player stage)) ERR_ALREADY_SOLVED)
+    (map-set player-puzzle-start-times
+      {player: player, stage: stage}
+      {started-at: stacks-block-height}
+    )
+    (ok true)
+  )
+)
+
+(define-public (solve-puzzle-with-time-bonus (stage uint) (solution (buff 32)))
+  (let (
+    (player tx-sender)
+    (puzzle (unwrap! (map-get? puzzles stage) ERR_PUZZLE_NOT_FOUND))
+    (player-data (unwrap! (map-get? player-progress player) ERR_NOT_AUTHORIZED))
+    (start-time-data (unwrap! (map-get? player-puzzle-start-times {player: player, stage: stage}) ERR_PUZZLE_NOT_STARTED))
+    (completion-time (- stacks-block-height (get started-at start-time-data)))
+    (base-reward (get reward puzzle))
+    (speed-bonus-pct (get-speed-bonus stage completion-time))
+    (speed-bonus (/ (* base-reward speed-bonus-pct) u100))
+    (total-reward (+ base-reward speed-bonus))
+  )
+    (asserts! (is-stage-unlocked stage) ERR_STAGE_LOCKED)
+    (asserts! (can-access-stage player stage) ERR_STAGE_LOCKED)
+    (asserts! (not (has-solved-stage player stage)) ERR_ALREADY_SOLVED)
+    (asserts! (verify-solution stage solution) ERR_INVALID_SOLUTION)
+    
+    (map-set stage-solutions 
+      {player: player, stage: stage}
+      {solved-at: stacks-block-height, solution: solution}
+    )
+    
+    (map-set player-progress player {
+      current-stage: (+ stage u1),
+      total-rewards: (+ (get total-rewards player-data) total-reward),
+      completed-stages: (add-to-completed-stages (get completed-stages player-data) stage)
+    })
+    
+    (try! (as-contract (stx-transfer? total-reward tx-sender player)))
+    (ok {stage: stage, time: completion-time, bonus: speed-bonus})
+  )
+)
+
+(define-public (set-puzzle-time-threshold (stage uint) (fast-time uint) (medium-time uint) (bonus-pct uint))
+  (begin
+    (asserts! (is-contract-owner) ERR_NOT_AUTHORIZED)
+    (map-set puzzle-time-thresholds stage {
+      fast-time: fast-time,
+      medium-time: medium-time,
+      bonus-percentage: bonus-pct
+    })
+    (ok true)
   )
 )
