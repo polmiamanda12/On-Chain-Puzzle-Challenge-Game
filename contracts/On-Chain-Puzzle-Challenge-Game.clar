@@ -10,6 +10,13 @@
 (define-constant SPEED_BONUS_MULTIPLIER u2)
 (define-constant ERR_PUZZLE_NOT_STARTED (err u8))
 
+(define-constant ERR_HINT_NOT_FOUND (err u9))
+(define-constant ERR_HINT_ALREADY_PURCHASED (err u10))
+(define-constant ERR_HINT_NOT_PURCHASED (err u11))
+(define-constant ERR_HINT_INSUFFICIENT_PAYMENT (err u12))
+
+(define-data-var hint-revenue uint u0)
+
 (define-data-var total-stages uint u5)
 (define-data-var entry-fee uint u1000000)
 (define-data-var reward-pool uint u0)
@@ -305,4 +312,95 @@
     })
     (ok true)
   )
+)
+
+
+(define-map puzzle-hints
+  uint
+  {
+    encrypted-hint: (string-ascii 200),
+    hint-cost: uint,
+    max-purchases: uint,
+    current-purchases: uint
+  }
+)
+
+(define-map player-hint-purchases
+  {player: principal, stage: uint}
+  {purchased-at: uint, revealed: bool}
+)
+
+(define-private (has-purchased-hint (player principal) (stage uint))
+  (is-some (map-get? player-hint-purchases {player: player, stage: stage}))
+)
+
+(define-public (setup-puzzle-hint (stage uint) (encrypted-hint (string-ascii 200)) (cost uint) (max-purchases uint))
+  (begin
+    (asserts! (is-contract-owner) ERR_NOT_AUTHORIZED)
+    (map-set puzzle-hints stage {
+      encrypted-hint: encrypted-hint,
+      hint-cost: cost,
+      max-purchases: max-purchases,
+      current-purchases: u0
+    })
+    (ok true)
+  )
+)
+
+(define-public (purchase-hint (stage uint))
+  (let (
+    (player tx-sender)
+    (hint-data (unwrap! (map-get? puzzle-hints stage) ERR_HINT_NOT_FOUND))
+    (hint-cost (get hint-cost hint-data))
+    (current-purchases (get current-purchases hint-data))
+    (max-purchases (get max-purchases hint-data))
+  )
+    (asserts! (not (has-purchased-hint player stage)) ERR_HINT_ALREADY_PURCHASED)
+    (asserts! (< current-purchases max-purchases) ERR_INSUFFICIENT_FUNDS)
+    (asserts! (can-access-stage player stage) ERR_STAGE_LOCKED)
+    (asserts! (not (has-solved-stage player stage)) ERR_ALREADY_SOLVED)
+    
+    (try! (stx-transfer? hint-cost player (as-contract tx-sender)))
+    (var-set hint-revenue (+ (var-get hint-revenue) hint-cost))
+    
+    (map-set player-hint-purchases 
+      {player: player, stage: stage}
+      {purchased-at: stacks-block-height, revealed: false}
+    )
+    
+    (map-set puzzle-hints stage {
+      encrypted-hint: (get encrypted-hint hint-data),
+      hint-cost: hint-cost,
+      max-purchases: max-purchases,
+      current-purchases: (+ current-purchases u1)
+    })
+    
+    (ok true)
+  )
+)
+
+(define-public (reveal-hint (stage uint))
+  (let (
+    (player tx-sender)
+    (hint-data (unwrap! (map-get? puzzle-hints stage) ERR_HINT_NOT_FOUND))
+    (purchase-data (unwrap! (map-get? player-hint-purchases {player: player, stage: stage}) ERR_HINT_NOT_PURCHASED))
+  )
+    (map-set player-hint-purchases 
+      {player: player, stage: stage}
+      {purchased-at: (get purchased-at purchase-data), revealed: true}
+    )
+    (ok (get encrypted-hint hint-data))
+  )
+)
+
+(define-read-only (get-hint-info (stage uint))
+  (map-get? puzzle-hints stage)
+)
+
+(define-read-only (get-player-hint-status (player principal) (stage uint))
+  (map-get? player-hint-purchases {player: player, stage: stage})
+)
+
+(define-read-only (get-hint-revenue)
+  (var-get hint-revenue)
 )
