@@ -15,6 +15,10 @@
 (define-constant ERR_HINT_NOT_PURCHASED (err u11))
 (define-constant ERR_HINT_INSUFFICIENT_PAYMENT (err u12))
 
+
+(define-constant ERR_BADGE_ALREADY_EARNED (err u13))
+(define-constant ERR_INVALID_BADGE_TIER (err u14))
+
 (define-data-var hint-revenue uint u0)
 
 (define-data-var total-stages uint u5)
@@ -403,4 +407,78 @@
 
 (define-read-only (get-hint-revenue)
   (var-get hint-revenue)
+)
+
+(define-map player-badges
+  {player: principal, badge-name: (string-ascii 50)}
+  {earned-at: uint, tier: uint}
+)
+
+(define-map player-badge-count
+  principal
+  {total-badges: uint, score: uint}
+)
+
+(define-map badge-definitions
+  (string-ascii 50)
+  {tier: uint, score-value: uint, max-awards: uint, current-awards: uint}
+)
+
+(define-private (has-earned-badge (player principal) (badge-name (string-ascii 50)))
+  (is-some (map-get? player-badges {player: player, badge-name: badge-name}))
+)
+
+(define-private (calculate-badge-score (tier uint))
+  (if (is-eq tier u1)
+    u10
+    (if (is-eq tier u2)
+      u25
+      (if (is-eq tier u3)
+        u50
+        u100
+      )
+    )
+  )
+)
+
+(define-public (setup-badge (badge-name (string-ascii 50)) (tier uint) (max-awards uint))
+  (let (
+    (score-value (calculate-badge-score tier))
+  )
+    (asserts! (is-contract-owner) ERR_NOT_AUTHORIZED)
+    (asserts! (<= tier u4) ERR_INVALID_BADGE_TIER)
+    (map-set badge-definitions badge-name {
+      tier: tier,
+      score-value: score-value,
+      max-awards: max-awards,
+      current-awards: u0
+    })
+    (ok true)
+  )
+)
+
+(define-public (award-badge (player principal) (badge-name (string-ascii 50)) (tier uint))
+  (let (
+    (badge-data (unwrap! (map-get? badge-definitions badge-name) ERR_HINT_NOT_FOUND))
+    (current-count (default-to {total-badges: u0, score: u0} (map-get? player-badge-count player)))
+    (score-value (get score-value badge-data))
+  )
+    (asserts! (is-contract-owner) ERR_NOT_AUTHORIZED)
+    (asserts! (not (has-earned-badge player badge-name)) ERR_BADGE_ALREADY_EARNED)
+    (map-set player-badges {player: player, badge-name: badge-name} {earned-at: stacks-block-height, tier: tier})
+    (map-set player-badge-count player {total-badges: (+ (get total-badges current-count) u1), score: (+ (get score current-count) score-value)})
+    (ok true)
+  )
+)
+
+(define-read-only (get-player-badges (player principal))
+  (ok (map-get? player-badge-count player))
+)
+
+(define-read-only (get-player-score (player principal))
+  (ok (default-to u0 (get score (map-get? player-badge-count player))))
+)
+
+(define-read-only (get-badge-info (badge-name (string-ascii 50)))
+  (map-get? badge-definitions badge-name)
 )
