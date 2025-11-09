@@ -19,6 +19,9 @@
 (define-constant ERR_BADGE_ALREADY_EARNED (err u13))
 (define-constant ERR_INVALID_BADGE_TIER (err u14))
 
+(define-constant ERR_STREAK_BROKEN (err u15))
+(define-constant BLOCKS_PER_DAY u144)
+
 (define-data-var hint-revenue uint u0)
 
 (define-data-var total-stages uint u5)
@@ -481,4 +484,93 @@
 
 (define-read-only (get-badge-info (badge-name (string-ascii 50)))
   (map-get? badge-definitions badge-name)
+)
+
+(define-map player-streaks
+  principal
+  {
+    current-streak: uint,
+    longest-streak: uint,
+    last-solve-block: uint,
+    total-streak-rewards: uint
+  }
+)
+
+(define-private (get-streak-multiplier (streak-days uint))
+  (if (>= streak-days u30)
+    u50
+    (if (>= streak-days u14)
+      u30
+      (if (>= streak-days u7)
+        u20
+        (if (>= streak-days u3)
+          u10
+          u0
+        )
+      )
+    )
+  )
+)
+
+(define-private (is-streak-active (last-block uint) (current-block uint))
+  (let (
+    (block-diff (- current-block last-block))
+  )
+    (<= block-diff (* BLOCKS_PER_DAY u2))
+  )
+)
+
+(define-private (calculate-streak-bonus (base-reward uint) (streak uint))
+  (let (
+    (multiplier (get-streak-multiplier streak))
+  )
+    (/ (* base-reward multiplier) u100)
+  )
+)
+
+(define-public (solve-with-streak (stage uint) (solution (buff 32)))
+  (let (
+    (player tx-sender)
+    (puzzle (unwrap! (map-get? puzzles stage) ERR_PUZZLE_NOT_FOUND))
+    (player-data (unwrap! (map-get? player-progress player) ERR_NOT_AUTHORIZED))
+    (streak-data (default-to 
+      {current-streak: u0, longest-streak: u0, last-solve-block: u0, total-streak-rewards: u0}
+      (map-get? player-streaks player)))
+    (base-reward (get reward puzzle))
+    (last-block (get last-solve-block streak-data))
+    (current-streak (get current-streak streak-data))
+    (new-streak (if (or (is-eq last-block u0) (is-streak-active last-block stacks-block-height))
+      (+ current-streak u1)
+      u1))
+    (longest (if (> new-streak (get longest-streak streak-data)) new-streak (get longest-streak streak-data)))
+    (streak-bonus (calculate-streak-bonus base-reward new-streak))
+    (total-reward (+ base-reward streak-bonus))
+  )
+    (asserts! (is-stage-unlocked stage) ERR_STAGE_LOCKED)
+    (asserts! (can-access-stage player stage) ERR_STAGE_LOCKED)
+    (asserts! (not (has-solved-stage player stage)) ERR_ALREADY_SOLVED)
+    (asserts! (verify-solution stage solution) ERR_INVALID_SOLUTION)
+    
+    (map-set stage-solutions 
+      {player: player, stage: stage}
+      {solved-at: stacks-block-height, solution: solution})
+    
+    (map-set player-progress player {
+      current-stage: (+ stage u1),
+      total-rewards: (+ (get total-rewards player-data) total-reward),
+      completed-stages: (add-to-completed-stages (get completed-stages player-data) stage)})
+    
+    (map-set player-streaks player {
+      current-streak: new-streak,
+      longest-streak: longest,
+      last-solve-block: stacks-block-height,
+      total-streak-rewards: (+ (get total-streak-rewards streak-data) streak-bonus)})
+    
+    (try! (as-contract (stx-transfer? total-reward tx-sender player)))
+    (ok {stage: stage, streak: new-streak, bonus: streak-bonus})
+  )
+)
+
+(define-read-only (get-player-streak (player principal))
+  (map-get? player-streaks player)
 )
